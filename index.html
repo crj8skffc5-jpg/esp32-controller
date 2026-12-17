@@ -83,6 +83,7 @@
   .tg.pause.on{background:var(--warn);border-color:var(--warn);color:#1a1600}
   .tg.dis{opacity:.25}
   .tg.hidden{visibility:hidden}
+  .pb.hidden{display:none}
   .tg.big{height:64px;min-width:120px;font-size:18px}
 
   /* 記録開始 ⇔ 記録終了 */
@@ -106,6 +107,20 @@
   .badge.done{background:rgba(60,207,122,.15);color:var(--ok);border-color:var(--ok)}
   .badge.done::before{content:"✓";margin-right:6px}
   @keyframes blink{50%{opacity:0}}
+
+  /* なぞり（経路追従の本機 route_follow_test：状態データ 21 バイト）の案内 */
+  #folGuide{display:none;flex-direction:column;align-items:center;gap:4px;min-width:min(300px,86vw);padding:10px 14px;
+    border:1px solid var(--line);border-radius:14px;background:var(--panel)}
+  #folGuide.show{display:flex}
+  #folArrow{font-size:64px;line-height:1;font-weight:800;color:var(--ok)}
+  #folArrow.spin{color:var(--warn)}
+  #folArrow.stop{color:var(--muted)}
+  #folArrow.unknown{color:var(--accent)}
+  #folText{font-size:20px;font-weight:800}
+  #folNums{font-size:14px;color:var(--text);font-variant-numeric:tabular-nums;text-align:center}
+  #folNote{font-size:12px;color:var(--muted);text-align:center;min-height:15px}
+  #folBar{width:100%;height:6px;border-radius:3px;background:var(--line);overflow:hidden}
+  #folBar div{height:100%;width:0;background:var(--ok)}
 
   /* 停止画面 */
   .stopTitle{font-size:34px;font-weight:800;letter-spacing:.08em}
@@ -271,6 +286,14 @@
   <section id="pAuto" class="panel">
     <div class="col">
       <div id="autoBadge" class="badge">開始待ち</div>
+      <!-- なぞりの案内（経路追従の本機だけ。本機が計算した指令を、手で押す人に見せる）-->
+      <div id="folGuide">
+        <div id="folArrow">↑</div>
+        <div id="folText">まっすぐ</div>
+        <div id="folNums">—</div>
+        <div id="folBar"><div id="folBarFill"></div></div>
+        <div id="folNote"></div>
+      </div>
       <div class="btnrow">
         <button class="pb start big" data-ev="start" id="btnStart">開始</button>
         <button class="tg pause big" data-key="pause" id="pauseAuto">一時停止</button>
@@ -315,7 +338,10 @@
   <section id="pEstop" class="panel">
     <div class="col">
       <div class="stopTitle">非常停止</div>
-      <div class="msg">本機の非常停止ボタンが押されています。<br>安全を確認してから、本機のボタンを解除してください。</div>
+      <div class="msg" id="estopMsg">本機の非常停止ボタンが押されています。<br>安全を確認してから、本機のボタンを解除してください。</div>
+      <!-- manual-5 の本機：ボタンを戻したあとに「復帰」（戻しただけでは動かない） -->
+      <button class="pb recover hidden" data-ev="recover" id="estopRecover">復帰</button>
+      <div class="lbl" id="estopNote"></div>
     </div>
   </section>
 
@@ -344,7 +370,7 @@
 // ===== スサノオ操作アプリ BLE 通信仕様 v2 =====
 const SVC     = '84dbef29-b58a-4048-a30e-e70379b4d89a';
 const CTRL    = '285a8eee-a316-408b-873e-6404cdf3c153'; // 操作データ iPhone → 本機（17バイト）
-const STATUS  = '611bdaee-2f87-400b-9775-ea8bdb8802ac'; // 状態データ 本機 → iPhone（13バイト）
+const STATUS  = '611bdaee-2f87-400b-9775-ea8bdb8802ac'; // 状態データ 本機 → iPhone（13バイト。manual-5 は 14・経路記録は 15・なぞりは 21）
 const PROTOCOL_VERSION = 2;
 const SEND_INTERVAL_MS = 50;
 const HOLD_MS = 1000;            // 長押しで確定するまでの時間
@@ -354,14 +380,20 @@ const DEBUG = new URLSearchParams(location.search).has('debug');
 const FLOW = ['起動時チェック','スタンバイ','手動運転前チェック','操作待機','手動操作','記録中','記録一時停止',
               '運転待機','運転前チェック','自動運転中','自動運転一時停止','非常停止','異常停止','異常停止（保護）','作業完了',
               '復帰時チェック'];
-const ERR  = ['なし','非常停止ボタン','GPSロスト','通信途絶','転倒・持ち上げ','衝突検知','人検知','電源電圧の異常',
-              '走行異常','記録の書き込み失敗','記録を読めない','開始地点から離れている','初期位置にない','AIカメラ異常'];
+// 異常コード 7（電源電圧の異常）・12（初期位置にない）は欠番（2026-12-08 にやめ、12-14 に消した。番号で引くので場所は残す）
+const ERR  = ['なし','非常停止ボタン','GPSロスト','通信途絶','転倒・持ち上げ','衝突検知','人検知','欠番',
+              '走行異常','記録の書き込み失敗','記録を読めない','開始地点から離れている','欠番','AIカメラ異常','コース外れ'];
 const RTK  = ['なし','単独','Float','Fix'];
 const MODE_NAME = ['スタンバイ','手動','自動'];
 const FLOW_ESTOP = 11, FLOW_ABN = 12, FLOW_PROTECT = 13, FLOW_RECOVER_CHECK = 15;
 // 自動運転中にこの異常コードで保護停止したときは、復帰時チェックが正常なら本機が自動運転を続ける（衝突・人検知）
 const ERR_COLLISION = 5, ERR_PERSON = 6;
-const resumableErr = e => e === ERR_COLLISION || e === ERR_PERSON;
+// 2026-12-14：なぞりの本機（経路追従 route_follow_test。状態データ 21 バイト）は、なぞりの途中の GPS ロスト（2）・コース外れ（14）も、
+//   復帰時チェックが正常なら続きからなぞる（ルートの近くに戻してから「復帰」）
+const ERR_GPS_LOST = 2, ERR_OFF_ROUTE = 14;
+const resumableErr = e => e === ERR_COLLISION || e === ERR_PERSON || (folInfo.ext && (e === ERR_GPS_LOST || e === ERR_OFF_ROUTE));
+// 続けられる停止：保護停止（衝突・人検知・コース外れ）と、なぞりの本機の異常停止（GPS ロスト）
+const resumableStop = (flow, e) => (flow === FLOW_PROTECT || flow === FLOW_ABN) && resumableErr(e);
 // システムチェックの状態コード（異常コードが 0 以外なら「チェック異常」で再チェック待ち）
 const CHECK_NAME = {0:'起動時システムチェック', 2:'手動操作前システムチェック', 8:'自動運転前システムチェック', 15:'復帰時システムチェック'};
 // 自動の状態コード → 画面の段階（開始待ち・自動運転前チェック中・運転中（一時停止を含む）・作業完了）
@@ -383,12 +415,53 @@ const s = {
   stop: null,         // 操作できない画面 null / 'abn' 異常停止 / 'estop' 非常停止 / 'chk' システムチェック中 / 'chkerr' チェック異常
   stopErr: 0,         // その異常コード
   stopFlow: null,     // その状態コード（どのチェックか）
-  resume: false       // 自動運転中の保護停止（衝突・人検知）：復帰時チェックが正常なら自動運転を続ける。停止中もモードを「自動」で送る
+  resume: false,      // 自動運転中の保護停止（衝突・人検知）：復帰時チェックが正常なら自動運転を続ける。停止中もモードを「自動」で送る
+  recHold: false,     // 経路記録の途中の異常停止：復帰時チェックが正常なら記録一時停止に戻る。停止中も手動・記録・一時停止のまま送る
+  manHold: false      // manual-5：手動中の停止（非常停止のほか）。「復帰」→ 手動操作前チェック → 手動に戻る。停止中も手動のまま送る
 };
+// 経路記録（2026-11-30。本機 ESP32S3/経路記録/route_record_test が状態データの byte 13・14 で知らせる。13 バイトの本機では ext=false）
+const recInfo = {
+  ext: false,         // 状態データが 15 バイト（経路記録の本機）
+  routes: 0,          // 記録のあるルート（bit0＝ルート 1）
+  canRelease: false,  // 一時停止を解除できる（止まった点の近くで、RTK が可）
+  saving: false,      // 保存中（間引き中）
+  active: false,      // 記録の続きがある（記録中・一時停止中・異常停止で続きを待っている）
+  dist: null          // 止まった点までの距離（m）。null＝なし
+};
+// なぞり（2026-12-14。本機 ESP32S3/経路追従/route_follow_test が状態データの byte 15〜20 で知らせる。21 バイト未満の本機では ext=false）
+const folInfo = {
+  ext: false,         // 状態データが 21 バイト（経路追従の本機）
+  active: false,      // なぞりのデータあり（なぞり中・止まって続きを待っている・作業完了）
+  arrow: 0,           // 0 止まる 1 まっすぐ 2 右へ 3 左へ 4 その場で右回り 5 その場で左回り
+  reverse: false,     // 後退の区間
+  headUnknown: false, // 向きがわからない（まっすぐ押して合わせる）
+  headCal: false,     // 9 軸と RTK の向きを合わせた
+  xte: 0,             // 横ずれ（cm、＋＝ルートの右）
+  alpha: null,        // 向きのずれ（度、＋＝右）。null＝なし
+  remain: 0,          // 残り（m）
+  pct: 0              // 進み具合（%）
+};
+// manual-5（2026-12-17。本機 ESP32S3/手動走行統合/manual_integrated が状態データの byte 13 で知らせる。14 バイトのときだけ ext=true）
+//   手動中に止まったら「復帰」で手動に戻る（記録中だったら記録一時停止）・非常停止はボタンを戻してから「復帰」・手動は「決定」なしで選べる
+const m5Info = {
+  ext: false,          // 状態データが 14 バイトで bit1 が立っている（manual-5 の本機）
+  estopPressed: false, // bit0 非常停止ボタンが押されている（戻したら「復帰」を出す）
+  recHold: false       // bit2 記録中に止まって、記録の続きを待っている（一時停止を解除すると続きから記録）
+};
+const FOL_ARROW = [['■','止まる','stop'], ['↑','まっすぐ',''], ['↗','右へ',''], ['↖','左へ',''],
+                   ['↻','その場で右回り','spin'], ['↺','その場で左回り','spin']];
+const FOL_ARROW_BACK = {1:'↓', 2:'↘', 3:'↙'};   // 後退の区間：進む向き（本機の後ろ）に向けた矢印
+let recArmAt = 0;     // 前の記録があるルートで「記録開始」を 1 回押した時刻（5 秒以内にもう一度押すと上書き）
+const REC_ARM_MS = 5000;
+const hasRecord = r => recInfo.ext && r >= 1 && r <= 4 && !!((recInfo.routes >> (r - 1)) & 1);
+// 経路記録の一時停止中はスティックで動かせる（止まった点へ戻すため。本機は記録しない）
+const recMoveOk = () => recInfo.ext && s.mode === 1 && !!s.rec;
 // 0:全OFF 1:上面のみ 2:上面＋法面 3:法面のみ
 const trimmerCode = () => s.top ? (s.slope ? 2 : 1) : (s.slope ? 3 : 0);
 // 一時停止中か（手動で記録中、または自動で運転中のときだけ一時停止がある）
 const isPaused = () => !!s.pause && ((s.mode === 1 && !!s.rec) || (s.mode === 2 && s.autoPhase === 'run'));
+// 移動を止めるか：一時停止中（経路記録の一時停止は除く）・手動操作前チェック中
+const moveLocked = () => (isPaused() && !recMoveOk()) || manualCheck();
 // 手動操作前システムチェック中か（手動にしてから本機が受け取るまでと、本機のチェックが終わるまで）
 const manualCheck = () => s.mode === 1 && (pending.mode !== null || s.flow === 2);
 
@@ -425,7 +498,8 @@ function canSelectMode(v){
   if (!connected || !synced || s.stop || isPaused() || linkBad()) return false;   // 未接続・読み込み中・停止中・一時停止中・状態が届かないときは切り替え不可
   if (v === 0) return true;                                         // スタンバイはいつでも
   if (s.mode === 2 && s.autoPhase === 'done') return false;         // 作業完了：先にスタンバイに戻す
-  return s.mode !== null && s.decided;                              // 手動・自動はスタンバイでルートを決定してから
+  // 手動・自動はスタンバイでルートを決定してから（manual-5 の本機は、手動だけ「決定」なしで選べる。フローチャート v.10）
+  return s.mode !== null && (s.decided || (v === 1 && m5Info.ext));
 }
 
 // ---------------- 画面を消さない（つないでいる間。Screen Wake Lock：iOS 18.4 以降など）----------------
@@ -488,24 +562,39 @@ function render(){
   $('routeVal').textContent = s.route;
   const rn = $('routeNote');
   rn.classList.toggle('decided', s.decided);
-  rn.textContent = s.decided ? `ルート ${s.route} に決定済み` : '「決定」を押すと手動・自動を選べます';
+  rn.textContent = s.decided ? `ルート ${s.route} に決定済み`
+                 : m5Info.ext ? '手動はそのまま選べます（自動は「決定」のあと）' : '「決定」を押すと手動・自動を選べます';
 
   // 手動（一時停止中は上面・法面・移動・スライダーを押せない。記録終了と一時停止の解除は押せる）
   //       手動操作前システムチェック中は、モード切替のほかは押せない
+  //   経路記録の本機では、記録の一時停止中も移動だけは押せる（止まった点へ戻すため）
   const lockM = paused || mcheck;
   document.querySelectorAll('.tg').forEach(b => b.classList.toggle('on', !!s[b.dataset.key]));
   document.querySelectorAll('.tg[data-key=top], .tg[data-key=slope]').forEach(b => b.classList.toggle('dis', lockM));
   $('pauseManual').classList.toggle('hidden', !s.rec);   // 一時停止は記録中のみ出現
-  $('move').classList.toggle('locked', lockM);
+  // 経路記録の一時停止：止まった点から離れていると解除できない（本機が判断する）
+  const relBlocked = recInfo.ext && s.rec && s.pause && !recInfo.canRelease;
+  // manual-5：止まったあとの手動操作前チェック中は、一時停止を解除できない（チェックのあとに記録一時停止で待つ）
+  $('pauseManual').classList.toggle('dis', relBlocked || mcheck);
+  $('move').classList.toggle('locked', moveLocked());
   $('slider').classList.toggle('locked', lockM);
   $('recBtn').classList.toggle('recording', !!s.rec);
-  $('recBtn').classList.toggle('dis', mcheck);
+  $('recBtn').classList.toggle('dis', mcheck || (recInfo.ext && recInfo.saving && !s.rec));
   $('recLabel').textContent = s.rec ? '記録終了' : '● 記録開始';
-  $('recSub').textContent = s.rec ? '長押し' : '';
+  const armed = !s.rec && recArmAt && performance.now() - recArmAt < REC_ARM_MS;
+  $('recSub').textContent = s.rec ? '長押し' : armed ? 'もう一度押すと上書き' : '';
 
   const rb = $('recBadge');
+  const distTxt = recInfo.dist === null ? '' : `止まった点まで ${recInfo.dist.toFixed(1)} m`;
   rb.className = 'badge' + (mcheck ? ' check' : s.rec ? (s.pause ? ' pause' : ' rec') : '');
-  rb.textContent = mcheck ? '手動操作前チェック中…' : s.rec ? (s.pause ? '記録一時停止中' : '記録中') : '記録していません';
+  rb.textContent = mcheck ? '手動操作前チェック中…'
+    : s.rec ? (s.pause ? (recInfo.ext ? `記録一時停止中${distTxt ? '（' + distTxt + '）' : ''}${relBlocked ? '：近くに戻すと解除できます' : ''}`
+                          : m5Info.ext && m5Info.recHold ? '記録一時停止中：一時停止を解除すると、止まる前の続きから記録します'
+                                      : '記録一時停止中')
+                       : '記録中')
+    : recInfo.ext && recInfo.saving ? '保存中…（間引いています）'
+    : armed ? `ルート ${s.route} には前の記録があります`
+    : hasRecord(s.route) ? `記録していません（ルート ${s.route}：記録あり）` : '記録していません';
 
   // 自動：開始は開始待ちのときだけ、一時停止は運転中だけ、終了は自動運転前チェック中と運転中（一時停止中も押せる）
   const ph = s.autoPhase, ab = $('autoBadge');
@@ -515,17 +604,72 @@ function render(){
   $('btnStart').classList.toggle('dis', ph !== 'idle');
   $('pauseAuto').classList.toggle('dis', ph !== 'run');
   $('btnEnd').classList.toggle('dis', ph !== 'run' && ph !== 'check');
+  renderFol(ph);
 
   // 異常停止の理由・システムチェック
   $('abnReason').textContent = s.stopErr ? `原因：${ERR[s.stopErr] ?? 'コード' + s.stopErr}` : '安全を確認して「復帰」を押してください';
   $('abnNext').textContent = s.resume ? '周りの安全を確認して「復帰」を押すと、システムチェックのあと自動運転を再開します（本機が動き出します）'
-                                      : '安全を確認して「復帰」を押すと、システムチェックのあとスタンバイに戻ります';
+                           : s.recHold && m5Info.ext ? '安全を確認して「復帰」を押すと、手動操作前システムチェックのあと記録一時停止に戻ります（一時停止を解除すると続きから記録します）'
+                           : s.recHold ? '安全を確認して「復帰」を押すと、システムチェックのあと記録一時停止に戻ります（止まった点の近くから記録を続けられます）'
+                           : s.manHold ? '安全を確認して「復帰」を押すと、手動操作前システムチェックのあと手動操作に戻ります'
+                                       : '安全を確認して「復帰」を押すと、システムチェックのあとスタンバイに戻ります';
+  // なぞりの本機：コース外れ・GPS ロストのあとは、ルートの近くに戻してから「復帰」
+  if (folInfo.ext && s.resume && (s.stopErr === ERR_OFF_ROUTE || s.stopErr === ERR_GPS_LOST))
+    $('abnNext').textContent = 'ルートの 0.3 m 以内に本機を戻してから「復帰」を押すと、システムチェックのあと続きからなぞります';
   const resumeChk = s.resume && s.stopFlow === FLOW_RECOVER_CHECK;
-  $('chkMsg').textContent = resumeChk ? 'しばらくお待ちください。正常なら自動運転を再開します（本機が動き出します）' : 'しばらくお待ちください';
-  $('chkErrNext').textContent = resumeChk ? '再チェックが正常なら、自動運転を再開します（本機が動き出します）' : '';
+  const recChk = s.recHold && s.stopFlow === FLOW_RECOVER_CHECK;
+  $('chkMsg').textContent = resumeChk ? 'しばらくお待ちください。正常なら自動運転を再開します（本機が動き出します）'
+                          : recChk ? 'しばらくお待ちください。正常なら記録一時停止に戻ります' : 'しばらくお待ちください';
+  const m5Chk = m5Info.ext && s.stopFlow === 2 && (s.recHold || s.manHold);   // manual-5：止まったあとの手動操作前チェック
+  $('chkErrNext').textContent = resumeChk ? '再チェックが正常なら、自動運転を再開します（本機が動き出します）'
+                              : recChk || (m5Chk && s.recHold) ? '再チェックが正常なら、記録一時停止に戻ります'
+                              : m5Chk ? '再チェックが正常なら、手動操作に戻ります' : '';
+  // 非常停止（manual-5 の本機は、ボタンを戻したあとに「復帰」。戻しただけでは動かない）
+  const estopRel = m5Info.ext && !m5Info.estopPressed;
+  $('estopMsg').innerHTML = !m5Info.ext ? '本機の非常停止ボタンが押されています。<br>安全を確認してから、本機のボタンを解除してください。'
+    : estopRel ? '非常停止ボタンが戻されました。<br>周りの安全を確認して「復帰」を押すと、システムチェックのあとスタンバイに戻ります。'
+               : '本機の非常停止ボタンが押されています。<br>安全を確認してから本機のボタンを戻し、「復帰」を押してください。';
+  $('estopRecover').classList.toggle('hidden', !estopRel);
+  if (!estopRel) $('estopNote').textContent = '';
   $('chkName').textContent = CHECK_NAME[s.stopFlow] ?? '';
   $('chkErrName').textContent = CHECK_NAME[s.stopFlow] ?? '';
   $('chkErrReason').textContent = `原因：${ERR[s.stopErr] ?? 'コード' + s.stopErr}`;
+  if (folInfo.ext && s.stop === 'chkerr'){
+    const hint = {11: '始点から 1 m 以内に本機を置いてから「再チェック」を押してください',
+                  14: 'ルートの 0.3 m 以内に本機を戻してから「再チェック」を押してください',
+                  10: 'ルートの記録を読めません（記録のないルート・壊れた記録）。ESP32 をリセットして、記録のあるルートを選び直してください'}[s.stopErr];
+    if (hint) $('chkErrNext').textContent = hint;
+  }
+}
+
+// なぞりの案内（本機が計算した指令を、手で押す人に見せる。経路追従の本機だけ）
+function renderFol(ph){
+  const show = folInfo.ext && s.mode === 2 && (ph === 'run' || ph === 'done');
+  $('folGuide').classList.toggle('show', show);
+  if (!show) return;
+  const fa = $('folArrow');
+  if (!folInfo.active){
+    fa.textContent = '…'; fa.className = 'stop';
+    $('folText').textContent = '計算待ち';
+    $('folNums').textContent = 'RTK の位置を待っています';
+    $('folNote').textContent = '';
+    $('folBarFill').style.width = '0%';
+    return;
+  }
+  const done = ph === 'done';
+  const a = done ? 0 : folInfo.arrow;
+  const [glyph, text, cls] = FOL_ARROW[a] ?? FOL_ARROW[0];
+  fa.textContent = folInfo.reverse && FOL_ARROW_BACK[a] ? FOL_ARROW_BACK[a] : glyph;
+  fa.className = folInfo.headUnknown ? 'unknown' : cls;
+  $('folText').textContent = done ? 'ゴール' : s.pause && a === 0 ? '一時停止中' : folInfo.headUnknown ? 'まっすぐ押してください'
+                           : (folInfo.reverse && a >= 1 && a <= 3 ? '後ろへ・' : '') + text;
+  const side = folInfo.xte > 0 ? '右' : folInfo.xte < 0 ? '左' : '';
+  const xteTxt = `横ずれ ${side}${Math.abs(folInfo.xte)} cm`;
+  const alTxt = folInfo.alpha === null ? '向きのずれ —' : `向きのずれ ${folInfo.alpha > 0 ? '右' : folInfo.alpha < 0 ? '左' : ''}${Math.abs(folInfo.alpha)}°`;
+  $('folNums').textContent = `${xteTxt}　${alTxt}　残り ${folInfo.remain.toFixed(1)} m（${folInfo.pct}%）`;
+  $('folBarFill').style.width = folInfo.pct + '%';
+  $('folNote').textContent = folInfo.headUnknown ? '本機の向きを合わせています（約 1 秒まっすぐ押すと合います）'
+                           : folInfo.reverse ? '後退の区間：本機の後ろ向きに進みます' : folInfo.headCal ? '' : '向き：RTK だけ（9 軸と合わせる前）';
 }
 
 // 刃・記録・一時停止・移動・自動運転を初期状態に戻す
@@ -563,7 +707,7 @@ function buildFrame(){
   if (stopReq) flags |= 0x02;                        // bit1 停止要求
   buf[3] = flags;
   // 一時停止中・チェック中・状態が届かないときは移動を中立で送る
-  const driving = s.mode === 1 && !s.stop && !isPaused() && !manualCheck() && !linkBad();
+  const driving = s.mode === 1 && !s.stop && !moveLocked() && !linkBad();
   dv.setInt8(4, driving ? s.fwd : 0);
   dv.setInt8(5, driving ? s.turn : 0);
   buf[6] = s.mode ?? 0;          // ―はスタンバイとして送る
@@ -618,6 +762,39 @@ function onStatus(dv){
 
   let dirty = false;
 
+  // 経路記録の本機（15 バイト）：記録のあるルート・一時停止を解除できるか・保存中・記録の続き・止まった点までの距離
+  const wasActive = recInfo.active;
+  if (dv.byteLength >= 15){
+    const b13 = dv.getUint8(13), b14 = dv.getUint8(14);
+    const nr = {ext: true, routes: b13 & 0x0F, canRelease: !!(b13 & 0x20), saving: !!(b13 & 0x40), active: !!(b13 & 0x80),
+                dist: b14 === 255 ? null : b14 / 10};
+    if (Object.keys(nr).some(k => nr[k] !== recInfo[k])){ Object.assign(recInfo, nr); dirty = true; }
+  } else if (recInfo.ext){
+    Object.assign(recInfo, {ext: false, routes: 0, canRelease: false, saving: false, active: false, dist: null});
+    dirty = true;
+  }
+  // なぞりの本機（21 バイト）：指令の矢印・横ずれ・向きのずれ・残り・進み具合
+  if (dv.byteLength >= 21){
+    const b15 = dv.getUint8(15), a = dv.getInt8(17);
+    const nf = {ext: true, active: !!(b15 & 0x80), arrow: b15 & 0x0F, reverse: !!(b15 & 0x10), headUnknown: !!(b15 & 0x20),
+                headCal: !!(b15 & 0x40), xte: dv.getInt8(16), alpha: a === -128 ? null : a,
+                remain: dv.getUint16(18, true) / 10, pct: dv.getUint8(20)};
+    if (Object.keys(nf).some(k => nf[k] !== folInfo[k])){ Object.assign(folInfo, nf); dirty = true; }
+  } else if (folInfo.ext){
+    Object.assign(folInfo, {ext: false, active: false, arrow: 0, reverse: false, headUnknown: false, headCal: false,
+                            xte: 0, alpha: null, remain: 0, pct: 0});
+    dirty = true;
+  }
+  // manual-5 の本機（14 バイト）：bit0 非常停止ボタンが押されている・bit1 manual-5・bit2 記録の続きを待っている
+  if (dv.byteLength === 14){
+    const b13 = dv.getUint8(13);
+    const nm = {ext: !!(b13 & 0x02), estopPressed: !!(b13 & 0x01), recHold: !!(b13 & 0x04)};
+    if (Object.keys(nm).some(k => nm[k] !== m5Info[k])){ Object.assign(m5Info, nm); dirty = true; }
+  } else if (m5Info.ext){
+    Object.assign(m5Info, {ext: false, estopPressed: false, recHold: false});
+    dirty = true;
+  }
+
   // つないだ直後：本機の今の状態に画面を合わせてから、操作データを送り始める
   //   自動（運転待機・チェック中・運転中・一時停止・作業完了）なら自動の画面に。ほかはモード―
   //   （自動運転中に通信が切れても本機は走り続けるので、つなぎ直したら一時停止・終了を押せるようにする）
@@ -626,8 +803,19 @@ function onStatus(dv){
     if (st.route !== s.route){ s.route = st.route; s.decided = false; }
     const ph = AUTO_PHASE[st.flow];
     s.resume = false;
-    if (st.mode === 2 && ph){ s.mode = 2; s.decided = true; s.autoPhase = ph; s.pause = st.flow === 10 ? 1 : 0; }
-    else if (st.mode === 2 && ((st.flow === FLOW_PROTECT && resumableErr(st.err)) || st.flow === FLOW_RECOVER_CHECK)){
+    s.recHold = false;
+    s.manHold = false;
+    if (st.mode === 1 && recInfo.ext && recInfo.active){
+      // 経路記録の途中でつなぎ直した（通信途絶の異常停止など）：記録を続けられるよう、手動・記録・一時停止で送る
+      s.mode = 1; s.decided = true; s.rec = 1; s.pause = 1; s.recHold = true;
+    }
+    else if (st.mode === 1 && m5Info.ext && (st.flow === FLOW_ABN || st.flow === FLOW_PROTECT || (st.flow === 2 && st.err))){
+      // manual-5：手動中の停止（通信途絶など）でつなぎ直した：復帰で手動に戻れるよう、手動のまま送る（記録中だったら記録・一時停止も）
+      s.mode = 1; s.manHold = true;
+      if (m5Info.recHold){ s.rec = 1; s.pause = 1; s.recHold = true; }
+    }
+    else if (st.mode === 2 && ph){ s.mode = 2; s.decided = true; s.autoPhase = ph; s.pause = st.flow === 10 ? 1 : 0; }
+    else if (st.mode === 2 && (resumableStop(st.flow, st.err) || st.flow === FLOW_RECOVER_CHECK)){
       // 自動運転中の保護停止（その復帰時チェック）の途中でつなぎ直した：本機は「自動」のままなので、
       // 復帰後に自動運転を続けられるよう「自動」で送る（本機が続けなかったときは、停止が終わったところで―に戻す）
       s.mode = 2; s.decided = true; s.resume = true;
@@ -648,23 +836,41 @@ function onStatus(dv){
     if (stop && !s.stop){
       // 自動運転中に止まった：保護停止（衝突・人検知）なら、本機は復帰時チェックが正常なら自動運転を続ける
       s.resume = s.resume || (s.mode === 2 && s.autoPhase === 'run');
+      // 経路記録の途中で止まった：本機が続きを待っていれば（byte 13 の bit7）、復帰したら記録一時停止に戻る
+      // manual-5：手動中に止まった：復帰したら手動操作前チェック → 手動（記録中だったら記録一時停止）に戻る
+      s.manHold = s.manHold || (m5Info.ext && s.mode === 1);
+      const keepRec = s.recHold || (s.mode === 1 && !!s.rec && ((recInfo.ext && recInfo.active) || m5Info.ext));
       resetControls();                                       // 操作をすべて初期状態に（ルートの決定はそのまま）
+      if (keepRec){ s.recHold = true; s.rec = 1; s.pause = 1; }
     }
-    if (stop === 'estop' || (stop === 'abn' && !(st.flow === FLOW_PROTECT && resumableErr(st.err)))) s.resume = false;
-    // 非常停止・異常停止はモードも―に戻す（自動運転を続ける保護停止のあいだは「自動」のまま送る）
-    if (stop === 'estop' || (stop === 'abn' && !s.resume)) s.mode = null;
+    if (stop === 'estop' || (stop === 'abn' && !resumableStop(st.flow, st.err))) s.resume = false;
+    if (s.recHold && stop && recInfo.ext && !recInfo.active){ s.recHold = false; s.rec = 0; s.pause = 0; }   // 本機が記録をやめた（書き込み失敗など）
+    // manual-5：非常停止はスタンバイへ（手動・記録は続けない）
+    if (stop === 'estop' && m5Info.ext){ s.manHold = false; s.recHold = false; s.rec = 0; s.pause = 0; }
+    // 非常停止・異常停止はモードも―に戻す（自動運転を続ける保護停止・記録を続ける停止・manual-5 の手動中の停止のあいだは、そのまま送る）
+    if (stop === 'estop' || (stop === 'abn' && !s.resume && !s.recHold && !s.manHold)) s.mode = null;
     if (!stop && s.stop){
       // 停止が終わった：本機が自動運転を続けていなければ（スタンバイに戻したなど）、本機に合わせてモードを―に
       if (s.resume && !(st.mode === 2 && AUTO_PHASE[st.flow])) s.mode = null;
       s.resume = false;
+      // 記録を続ける停止のあと：本機が手動で記録を続けていなければ（スタンバイに戻ったなど）、記録をやめてモードを―に
+      const recGoes = st.mode === 1 && (m5Info.ext ? m5Info.recHold : recInfo.active);
+      if (s.recHold && !recGoes){ s.rec = 0; s.pause = 0; if (!(s.manHold && st.mode === 1)) s.mode = null; }
+      // manual-5：本機が手動に戻らなかった（スタンバイに戻ったなど）ときは、本機に合わせてモードを―に
+      if (s.manHold && st.mode !== 1){ s.mode = null; s.rec = 0; s.pause = 0; }
+      s.recHold = false;
+      s.manHold = false;
     }
     if (stop !== s.stop){
       $('recoverNote').textContent = '';
+      $('estopNote').textContent = '';
       $('recheckNote').textContent = '原因を取り除いてから「再チェック」を押してください';
     }
     s.stop = stop; s.stopErr = st.err; s.stopFlow = stopFlow;
     dirty = true;
   }
+  // 本機のほうで記録が終わった（時間の上限で保存した など）：記録中の表示をやめる
+  if (recInfo.ext && wasActive && !recInfo.active && s.rec && !stop){ s.rec = 0; s.pause = 0; dirty = true; }
 
   // モード：押したモードを本機が受け取ってから確かめる。本機が切り替えなかったら（本機でルートが
   // 決定されていない など）本機に合わせ、スタンバイに戻ったときは決定も取り消す
@@ -751,7 +957,7 @@ function onDisconnected(){
   pending.route = pending.auto = pending.mode = null;
   resetControls();
   s.mode = null; s.stop = null; s.stopErr = 0; s.stopFlow = null; s.flow = null;   // ルートの決定はそのまま
-  s.resume = false;                                                                 // つなぎ直したときに本機の状態から決め直す
+  s.resume = false; s.recHold = false;                                              // つなぎ直したときに本機の状態から決め直す
   stale.on = false; stale.resub = false; stale.busy = false;
   ['fFlow','fRtk','fBat','fRtt','fErr'].forEach(id => $(id).textContent = '—');
   if (userDisc){ reconn.active = false; reconn.tries = 0; }   // 人が切ったときは、つなぎ直さない
@@ -953,9 +1159,11 @@ document.querySelectorAll('.tg').forEach(b => b.addEventListener('pointerdown', 
 document.querySelectorAll('.pb:not(.hold)').forEach(b => {
   b.addEventListener('pointerdown', e => {
     e.preventDefault();
-    if (b.classList.contains('dis')) return;
+    if (b.classList.contains('dis') || b.classList.contains('hidden')) return;
     const ev = b.dataset.ev;
-    const allowed = (s.stop === 'abn' && ev === 'recover') || (s.stop === 'chkerr' && ev === 'recheck');
+    // manual-5 の本機：非常停止はボタンを戻したあとに「復帰」を押せる
+    const estopRecOk = s.stop === 'estop' && m5Info.ext && !m5Info.estopPressed;
+    const allowed = ((s.stop === 'abn' || estopRecOk) && ev === 'recover') || (s.stop === 'chkerr' && ev === 'recheck');
     if (s.stop && !allowed) return;   // 停止中・チェック中は「復帰」「再チェック」以外押せない
     b.classList.add('pressed');
     switch (ev){
@@ -975,7 +1183,7 @@ document.querySelectorAll('.pb:not(.hold)').forEach(b => {
         s.pause = 0; s.autoPhase = 'check'; pending.auto = nextSeq(); break;
       case 'recover':
         cnt.recover = (cnt.recover + 1) & 0xFF;
-        $('recoverNote').textContent = '復帰を送信しました…'; break;
+        $(s.stop === 'estop' ? 'estopNote' : 'recoverNote').textContent = '復帰を送信しました…'; break;
       case 'recheck':   // 「復帰」と同じ回数を使う（本機はチェック異常のときは再チェックとして扱う）
         cnt.recover = (cnt.recover + 1) & 0xFF;
         $('recheckNote').textContent = '再チェックを送信しました…'; break;
@@ -1009,9 +1217,19 @@ function makeHold(btn, {tap, canHold, done}){
 }
 
 // 記録開始（1回押す）⇔ 記録終了（長押し。一時停止中も可）
+//   経路記録の本機で、選んだルートに前の記録があるときは、5 秒以内にもう一度押すと上書きして始める
+//   （confirm() の画面を出すと、その間アプリが止まって操作データが届かず、本機が通信途絶で止まるので使わない）
 makeHold($('recBtn'), {
   tap: () => {
     if (s.mode !== 1 || s.rec || manualCheck()) return false;
+    if (recInfo.ext && recInfo.saving) return true;          // 保存中は始めない
+    if (hasRecord(s.route) && !(recArmAt && performance.now() - recArmAt < REC_ARM_MS)){
+      recArmAt = performance.now();
+      render();
+      setTimeout(render, REC_ARM_MS + 50);
+      return true;
+    }
+    recArmAt = 0;
     s.rec = 1; render(); return true;
   },
   canHold: () => s.mode === 1 && !!s.rec,
@@ -1042,7 +1260,7 @@ let resetMove = () => {};
       Number(c.dataset.f) * 100 === fwd && Number(c.dataset.t) * 100 === turn));
   };
   const move = e => {
-    if (s.stop || isPaused() || manualCheck()){ resetMove(); return; }
+    if (s.stop || moveLocked()){ resetMove(); return; }
     const r = pad.getBoundingClientRect();
     const col = Math.max(0, Math.min(2, Math.floor((e.clientX - r.left) / r.width * 3)));
     const row = Math.max(0, Math.min(2, Math.floor((e.clientY - r.top) / r.height * 3)));
