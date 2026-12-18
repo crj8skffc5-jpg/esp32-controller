@@ -138,7 +138,14 @@
   #routeNote{min-height:16px;font-size:13px;color:var(--muted);font-weight:600}
   #routeNote.decided{color:var(--ok);font-weight:700}
   /* ルートを選ぶ画面（2026-12-18：記録・自動の直前に選ぶ本機。「記録開始」「開始」を押したときに出す）*/
-  #pickTitle{color:var(--text)}
+  #pickTitle{color:var(--text);font-size:20px;letter-spacing:.02em;text-align:center;white-space:nowrap}   /* 横向きでも 1 行に収める */
+  /* 横向きで高さが低いとき（iPhone の横向き）：間と番号を小さくして、± と「決定」が切れないようにする */
+  @media (orientation:landscape) and (max-height:420px){
+    #pPick{gap:10px}
+    #pPick .col{gap:8px}
+    #pickNum{font-size:40px}
+    #pPick .pb{height:50px}
+  }
   #pickNote{min-height:34px;max-width:320px;font-size:13px;color:var(--muted);font-weight:600;text-align:center}
   #pickNote.warn{color:var(--ng)}
 
@@ -256,6 +263,7 @@
   </section>
 
   <!-- ルートを選ぶ（2026-12-18：記録・自動の直前に選ぶ本機だけ。手動の「記録開始」・自動の「開始」を押したときに出す）-->
+  <!--   2026-12-18：横向きでは高さが足りず「決定」が切れたので、左（題・番号・±）と右（説明・決定・やめる）の 2 列にした。縦向きは上下に並ぶ -->
   <section id="pPick" class="panel">
     <div class="col">
       <div class="stopTitle" id="pickTitle">どのルートに記録しますか</div>
@@ -264,6 +272,8 @@
         <button class="pb" data-ev="down">ルート −1</button>
         <button class="pb" data-ev="up">ルート +1</button>
       </div>
+    </div>
+    <div class="col">
       <div id="pickNote"></div>
       <div class="btnrow">
         <button class="pb ok" data-ev="pickgo" id="pickGo">決定して記録開始</button>
