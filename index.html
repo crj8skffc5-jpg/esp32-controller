@@ -84,6 +84,7 @@
   .tg.dis{opacity:.25}
   .tg.hidden{visibility:hidden}
   .pb.hidden{display:none}
+  #standbyPick.hidden{display:none}
   .tg.big{height:64px;min-width:120px;font-size:18px}
 
   /* 記録開始 ⇔ 記録終了 */
@@ -132,10 +133,14 @@
   .reason{font-size:15px;color:var(--text);text-align:center}
 
   /* ルート表示 */
-  #routeNum{font-size:56px;font-weight:800;line-height:1;text-align:center;font-variant-numeric:tabular-nums}
-  #routeNum small{font-size:16px;font-weight:600;color:var(--muted);margin-right:8px}
+  #routeNum, #pickNum{font-size:56px;font-weight:800;line-height:1;text-align:center;font-variant-numeric:tabular-nums}
+  #routeNum small, #pickNum small{font-size:16px;font-weight:600;color:var(--muted);margin-right:8px}
   #routeNote{min-height:16px;font-size:13px;color:var(--muted);font-weight:600}
   #routeNote.decided{color:var(--ok);font-weight:700}
+  /* ルートを選ぶ画面（2026-12-18：記録・自動の直前に選ぶ本機。「記録開始」「開始」を押したときに出す）*/
+  #pickTitle{color:var(--text)}
+  #pickNote{min-height:34px;max-width:320px;font-size:13px;color:var(--muted);font-weight:600;text-align:center}
+  #pickNote.warn{color:var(--ng)}
 
   /* スライダー */
   #slider{width:min(230px,80vw)}
@@ -236,8 +241,9 @@
   </section>
 
   <!-- スタンバイ：ルート選択・決定 -->
+  <!--   2026-12-18：ルートを記録・自動の直前に選ぶ本機（route-follow-4・manual-6）では、スタンバイには何も出さない -->
   <section id="pStandby" class="panel">
-    <div class="col">
+    <div class="col" id="standbyPick">
       <div class="lbl">ルート選択（1〜30）</div>
       <div id="routeNum"><small>ルート</small><span id="routeVal">1</span></div>
       <div class="btnrow">
@@ -246,6 +252,23 @@
         <button class="pb" data-ev="up">ルート +1</button>
       </div>
       <div id="routeNote"></div>
+    </div>
+  </section>
+
+  <!-- ルートを選ぶ（2026-12-18：記録・自動の直前に選ぶ本機だけ。手動の「記録開始」・自動の「開始」を押したときに出す）-->
+  <section id="pPick" class="panel">
+    <div class="col">
+      <div class="stopTitle" id="pickTitle">どのルートに記録しますか</div>
+      <div id="pickNum"><small>ルート</small><span id="pickVal">1</span></div>
+      <div class="btnrow">
+        <button class="pb" data-ev="down">ルート −1</button>
+        <button class="pb" data-ev="up">ルート +1</button>
+      </div>
+      <div id="pickNote"></div>
+      <div class="btnrow">
+        <button class="pb ok" data-ev="pickgo" id="pickGo">決定して記録開始</button>
+        <button class="pb" data-ev="pickcancel">やめる</button>
+      </div>
     </div>
   </section>
 
@@ -448,9 +471,21 @@ const m5Info = {
   estopPressed: false, // bit0 非常停止ボタンが押されている（戻したら「復帰」を出す）
   recHold: false       // bit2 記録中に止まって、記録の続きを待っている（一時停止を解除すると続きから記録）
 };
+// ルートを記録・自動の直前に選ぶ本機（2026-12-18。フローチャートでルート決定が記録走行の直前になった）
+//   経路追従 route-follow-4（byte 13 の bit4）・手動走行統合 manual-6（14 バイトで byte 13 の bit3）。
+//   スタンバイには何も出さず、「記録開始」「開始」を押したときにルートを選ぶ画面（pPick）を出す。
+//   「決定」は記録・開始と同じ操作データで送る。立っていない本機（古い試験スケッチ）は今までどおりスタンバイで選ぶ
+const pk = {
+  ext: false,         // ルートを直前に選ぶ本機
+  open: null          // 選ぶ画面を出している：null / 'rec'（記録の前）/ 'auto'（自動の開始の前）
+};
+// 経路記録の本機（15 バイト以上）はルート 1〜4 しかない（本機の ROUTE_MAX＝REC_ROUTES）
+const routeMax = () => recInfo.ext ? 4 : ROUTE_MAX;
 const FOL_ARROW = [['■','止まる','stop'], ['↑','まっすぐ',''], ['↗','右へ',''], ['↖','左へ',''],
                    ['↻','その場で右回り','spin'], ['↺','その場で左回り','spin']];
-const FOL_ARROW_BACK = {1:'↓', 2:'↘', 3:'↙'};   // 後退の区間：進む向き（本機の後ろ）に向けた矢印
+// 後退の区間：本機から見た向き（2026-12-18 に直した）。本機の「右へ」の指令は、下がりながら本機が時計回りに回る＝本機の左後ろへ下がる
+const FOL_ARROW_BACK = {1:'↓', 2:'↙', 3:'↘'};
+const FOL_TEXT_BACK  = {1:'まっすぐ下がる', 2:'下がる・左後ろへ', 3:'下がる・右後ろへ'};
 let recArmAt = 0;     // 前の記録があるルートで「記録開始」を 1 回押した時刻（5 秒以内にもう一度押すと上書き）
 const REC_ARM_MS = 5000;
 const hasRecord = r => recInfo.ext && r >= 1 && r <= 4 && !!((recInfo.routes >> (r - 1)) & 1);
@@ -499,7 +534,8 @@ function canSelectMode(v){
   if (v === 0) return true;                                         // スタンバイはいつでも
   if (s.mode === 2 && s.autoPhase === 'done') return false;         // 作業完了：先にスタンバイに戻す
   // 手動・自動はスタンバイでルートを決定してから（manual-5 の本機は、手動だけ「決定」なしで選べる。フローチャート v.10）
-  return s.mode !== null && (s.decided || (v === 1 && m5Info.ext));
+  // ルートを直前に選ぶ本機（2026-12-18）は、決定なしで選べる
+  return s.mode !== null && (s.decided || pk.ext || (v === 1 && m5Info.ext));
 }
 
 // ---------------- 画面を消さない（つないでいる間。Screen Wake Lock：iOS 18.4 以降など）----------------
@@ -532,11 +568,14 @@ function releaseAwake(){
 // ---------------- 画面の反映 ----------------
 function render(){
   // 状態が届かない（つなぎ直し中も）ときはその画面、BLE が切れているときは遠隔操作の画面
-  const view = linkBad() ? 'stale' : !connected ? 'remote'
-             : s.stop ?? (s.mode === null ? 'none' : ['standby','manual','auto'][s.mode]);
   const paused = isPaused(), mcheck = manualCheck();
+  // ルートを選ぶ画面：出せなくなったら（記録が始まった・チェック中・開始待ちでない など）閉じる
+  if (pk.open === 'rec' && (!pk.ext || s.mode !== 1 || s.rec || mcheck || s.stop)) pk.open = null;
+  if (pk.open === 'auto' && (!pk.ext || s.mode !== 2 || s.autoPhase !== 'idle' || s.stop)) pk.open = null;
+  const view = linkBad() ? 'stale' : !connected ? 'remote'
+             : s.stop ?? (s.mode === null ? 'none' : pk.open ? 'pick' : ['standby','manual','auto'][s.mode]);
   $('main').classList.toggle('stopped', !!s.stop || view === 'remote' || view === 'stale');
-  [['pNone','none'], ['pStandby','standby'], ['pManual','manual'], ['pAuto','auto'],
+  [['pNone','none'], ['pStandby','standby'], ['pPick','pick'], ['pManual','manual'], ['pAuto','auto'],
    ['pAbn','abn'], ['pEstop','estop'], ['pChk','chk'], ['pChkErr','chkerr'], ['pRemote','remote'], ['pStale','stale']]
     .forEach(([id, v]) => $(id).classList.toggle('show', view === v));
   renderRemote();
@@ -564,6 +603,8 @@ function render(){
   rn.classList.toggle('decided', s.decided);
   rn.textContent = s.decided ? `ルート ${s.route} に決定済み`
                  : m5Info.ext ? '手動はそのまま選べます（自動は「決定」のあと）' : '「決定」を押すと手動・自動を選べます';
+  $('standbyPick').classList.toggle('hidden', pk.ext);   // ルートを直前に選ぶ本機：スタンバイには何も出さない
+  renderPick();
 
   // 手動（一時停止中は上面・法面・移動・スライダーを押せない。記録終了と一時停止の解除は押せる）
   //       手動操作前システムチェック中は、モード切替のほかは押せない
@@ -591,16 +632,18 @@ function render(){
     : s.rec ? (s.pause ? (recInfo.ext ? `記録一時停止中${distTxt ? '（' + distTxt + '）' : ''}${relBlocked ? '：近くに戻すと解除できます' : ''}`
                           : m5Info.ext && m5Info.recHold ? '記録一時停止中：一時停止を解除すると、止まる前の続きから記録します'
                                       : '記録一時停止中')
-                       : '記録中')
+                       : '記録中' + (pk.ext ? `（ルート ${s.route}）` : ''))
     : recInfo.ext && recInfo.saving ? '保存中…（間引いています）'
+    : pk.ext ? '記録していません（「記録開始」でルートを選びます）'
     : armed ? `ルート ${s.route} には前の記録があります`
     : hasRecord(s.route) ? `記録していません（ルート ${s.route}：記録あり）` : '記録していません';
 
   // 自動：開始は開始待ちのときだけ、一時停止は運転中だけ、終了は自動運転前チェック中と運転中（一時停止中も押せる）
   const ph = s.autoPhase, ab = $('autoBadge');
   ab.className = 'badge' + ({check: ' check', run: s.pause ? ' pause' : ' run', done: ' done'}[ph] ?? '');
-  ab.textContent = {idle: '開始待ち', check: '自動運転前チェック中…', run: s.pause ? '一時停止中' : '自動運転中',
-                    done: '作業完了：スタンバイに戻してください'}[ph];
+  ab.textContent = {idle: pk.ext ? '開始待ち（「開始」でルートを選びます）' : '開始待ち', check: '自動運転前チェック中…',
+                    run: s.pause ? '一時停止中' : '自動運転中', done: '作業完了：スタンバイに戻してください'}[ph]
+                 + (pk.ext && (ph === 'check' || ph === 'run') ? `（ルート ${s.route}）` : '');
   $('btnStart').classList.toggle('dis', ph !== 'idle');
   $('pauseAuto').classList.toggle('dis', ph !== 'run');
   $('btnEnd').classList.toggle('dis', ph !== 'run' && ph !== 'check');
@@ -643,6 +686,60 @@ function render(){
 }
 
 // なぞりの案内（本機が計算した指令を、手で押す人に見せる。経路追従の本機だけ）
+// ルートを選ぶ画面（2026-12-18）：記録の前は前の記録があれば上書きの確かめ、自動の前は記録のないルートを選べない
+const pickArmed = () => !!recArmAt && performance.now() - recArmAt < REC_ARM_MS;
+function renderPick(){
+  if (!pk.open) return;
+  const r = s.route, rec = pk.open === 'rec';
+  $('pickTitle').textContent = rec ? 'どのルートに記録しますか' : 'どのルートを走りますか';
+  $('pickVal').textContent = r;
+  const note = $('pickNote'), go = $('pickGo');
+  let txt, label, warn = false, dis = false;
+  if (rec){
+    if (recInfo.ext && hasRecord(r)){
+      warn = true;
+      txt = pickArmed() ? `もう一度押すと、ルート ${r} の前の記録を消して記録し直します`
+                        : `ルート ${r} には前の記録があります（記録すると上書きになります）`;
+      label = pickArmed() ? 'もう一度押すと上書き' : '上書きして記録開始';
+    } else {
+      txt = recInfo.ext ? `ルート ${r}：記録なし` : '記録するルートを選んで「決定して記録開始」を押してください';
+      label = '決定して記録開始';
+    }
+  } else {
+    label = '決定して開始';
+    if (recInfo.ext && !hasRecord(r)){
+      warn = true; dis = true;
+      txt = `ルート ${r} には記録がありません。記録のあるルートを選んでください`;
+    } else {
+      txt = `ルート ${r} の記録をなぞります。「決定して開始」で自動運転前チェックが始まります`;
+    }
+  }
+  note.textContent = txt;
+  note.classList.toggle('warn', warn);
+  go.textContent = label;
+  go.classList.toggle('dis', dis);
+}
+
+// ルートを選ぶ画面の「決定して記録開始」「決定して開始」：決定と記録・開始を同じ操作データで送る（本機は決定を先に受け付ける）
+function pickGo(){
+  if (pk.open === 'rec'){
+    if (s.mode !== 1 || s.rec || manualCheck() || (recInfo.ext && recInfo.saving)) return;
+    if (recInfo.ext && hasRecord(s.route) && !pickArmed()){   // 前の記録がある：5 秒以内にもう一度押すと上書き
+      recArmAt = performance.now();
+      setTimeout(render, REC_ARM_MS + 50);
+      return;
+    }
+    recArmAt = 0;
+    cnt.decide = (cnt.decide + 1) & 0xFF;
+    s.decided = true; s.rec = 1; pk.open = null;
+  } else if (pk.open === 'auto'){
+    if (s.mode !== 2 || s.autoPhase !== 'idle' || (recInfo.ext && !hasRecord(s.route))) return;
+    cnt.decide = (cnt.decide + 1) & 0xFF;
+    cnt.start = (cnt.start + 1) & 0xFF;
+    s.decided = true; s.pause = 0; s.autoPhase = 'check'; pending.auto = nextSeq(); pk.open = null;
+  }
+}
+
 function renderFol(ph){
   const show = folInfo.ext && s.mode === 2 && (ph === 'run' || ph === 'done');
   $('folGuide').classList.toggle('show', show);
@@ -662,20 +759,24 @@ function renderFol(ph){
   fa.textContent = folInfo.reverse && FOL_ARROW_BACK[a] ? FOL_ARROW_BACK[a] : glyph;
   fa.className = folInfo.headUnknown ? 'unknown' : cls;
   $('folText').textContent = done ? 'ゴール' : s.pause && a === 0 ? '一時停止中' : folInfo.headUnknown ? 'まっすぐ押してください'
-                           : (folInfo.reverse && a >= 1 && a <= 3 ? '後ろへ・' : '') + text;
-  const side = folInfo.xte > 0 ? '右' : folInfo.xte < 0 ? '左' : '';
-  const xteTxt = `横ずれ ${side}${Math.abs(folInfo.xte)} cm`;
-  const alTxt = folInfo.alpha === null ? '向きのずれ —' : `向きのずれ ${folInfo.alpha > 0 ? '右' : folInfo.alpha < 0 ? '左' : ''}${Math.abs(folInfo.alpha)}°`;
+                           : folInfo.reverse && FOL_TEXT_BACK[a] ? FOL_TEXT_BACK[a] : text;
+  // 本機の値は進む向きに見た右・左。後退の区間は本機から見た右・左に直す
+  const k = folInfo.reverse ? -1 : 1;
+  const xte = folInfo.xte * k, al = folInfo.alpha === null ? null : folInfo.alpha * k;
+  const side = xte > 0 ? '右' : xte < 0 ? '左' : '';
+  const xteTxt = `横ずれ ${side}${Math.abs(xte)} cm`;
+  const alTxt = al === null ? '向きのずれ —' : `向きのずれ${folInfo.reverse ? '（後ろ）' : ''} ${al > 0 ? '右' : al < 0 ? '左' : ''}${Math.abs(al)}°`;
   $('folNums').textContent = `${xteTxt}　${alTxt}　残り ${folInfo.remain.toFixed(1)} m（${folInfo.pct}%）`;
   $('folBarFill').style.width = folInfo.pct + '%';
   $('folNote').textContent = folInfo.headUnknown ? '本機の向きを合わせています（約 1 秒まっすぐ押すと合います）'
-                           : folInfo.reverse ? '後退の区間：本機の後ろ向きに進みます' : folInfo.headCal ? '' : '向き：RTK だけ（9 軸と合わせる前）';
+                           : folInfo.reverse ? '後退の区間：本機の後ろ向きに進みます（右・左は本機から見た向き）' : folInfo.headCal ? '' : '向き：RTK だけ（9 軸と合わせる前）';
 }
 
 // 刃・記録・一時停止・移動・自動運転を初期状態に戻す
 function resetControls(){
   s.top = s.slope = s.rec = s.pause = 0;
   s.autoPhase = 'idle';
+  pk.open = null;                // ルートを選ぶ画面も閉じる
   resetMove();
   cancelHolds();
 }
@@ -683,6 +784,7 @@ function resetControls(){
 function setMode(m){
   if (m === s.mode || !canSelectMode(m)) return;
   s.mode = m;
+  if (pk.ext) s.decided = false;  // ルートを直前に選ぶ本機：モードを変えたら決めたルートを取り消す（本機も取り消す）
   resetControls();
   pending.mode = nextSeq();      // 本機が受け取るまでは本機の表示で上書きしない（手動は「チェック中」として扱う）
   render();
@@ -794,6 +896,10 @@ function onStatus(dv){
     Object.assign(m5Info, {ext: false, estopPressed: false, recHold: false});
     dirty = true;
   }
+  // ルートを直前に選ぶ本機（2026-12-18）：route-follow-4 は byte 13 の bit4、manual-6（14 バイト）は bit3
+  const b13p = dv.byteLength >= 14 ? dv.getUint8(13) : 0;   // 13 バイトの本機には byte 13 がない
+  const pkExt = (dv.byteLength >= 15 && !!(b13p & 0x10)) || (dv.byteLength === 14 && !!(b13p & 0x02) && !!(b13p & 0x08));
+  if (pkExt !== pk.ext){ pk.ext = pkExt; if (!pkExt) pk.open = null; dirty = true; }
 
   // つないだ直後：本機の今の状態に画面を合わせてから、操作データを送り始める
   //   自動（運転待機・チェック中・運転中・一時停止・作業完了）なら自動の画面に。ほかはモード―
@@ -1167,20 +1273,25 @@ document.querySelectorAll('.pb:not(.hold)').forEach(b => {
     if (s.stop && !allowed) return;   // 停止中・チェック中は「復帰」「再チェック」以外押せない
     b.classList.add('pressed');
     switch (ev){
-      case 'up':     // 30の次は1
+      case 'up':     // 30の次は1（経路記録の本機は 4 の次は 1）
         cnt.up = (cnt.up + 1) & 0xFF;
-        s.route = s.route >= ROUTE_MAX ? ROUTE_MIN : s.route + 1;
-        s.decided = false; pending.route = nextSeq(); break;
-      case 'down':   // 1の前は30
+        s.route = s.route >= routeMax() ? ROUTE_MIN : s.route + 1;
+        s.decided = false; pending.route = nextSeq(); recArmAt = 0; break;
+      case 'down':   // 1の前は30（経路記録の本機は 4）
         cnt.down = (cnt.down + 1) & 0xFF;
-        s.route = s.route <= ROUTE_MIN ? ROUTE_MAX : s.route - 1;
-        s.decided = false; pending.route = nextSeq(); break;
+        s.route = s.route <= ROUTE_MIN ? routeMax() : s.route - 1;
+        s.decided = false; pending.route = nextSeq(); recArmAt = 0; break;
       case 'decide':
         cnt.decide = (cnt.decide + 1) & 0xFF;
         s.decided = true; break;
       case 'start':
+        if (pk.ext){ pk.open = 'auto'; recArmAt = 0; break; }   // ルートを直前に選ぶ本機：まずルートを選ぶ画面
         cnt.start = (cnt.start + 1) & 0xFF;
         s.pause = 0; s.autoPhase = 'check'; pending.auto = nextSeq(); break;
+      case 'pickgo':
+        pickGo(); break;
+      case 'pickcancel':
+        pk.open = null; recArmAt = 0; break;
       case 'recover':
         cnt.recover = (cnt.recover + 1) & 0xFF;
         $(s.stop === 'estop' ? 'estopNote' : 'recoverNote').textContent = '復帰を送信しました…'; break;
@@ -1223,6 +1334,7 @@ makeHold($('recBtn'), {
   tap: () => {
     if (s.mode !== 1 || s.rec || manualCheck()) return false;
     if (recInfo.ext && recInfo.saving) return true;          // 保存中は始めない
+    if (pk.ext){ pk.open = 'rec'; recArmAt = 0; render(); return true; }   // ルートを直前に選ぶ本機：まずルートを選ぶ画面
     if (hasRecord(s.route) && !(recArmAt && performance.now() - recArmAt < REC_ARM_MS)){
       recArmAt = performance.now();
       render();
@@ -1233,7 +1345,7 @@ makeHold($('recBtn'), {
     s.rec = 1; render(); return true;
   },
   canHold: () => s.mode === 1 && !!s.rec,
-  done: () => { s.rec = 0; s.pause = 0; render(); }
+  done: () => { s.rec = 0; s.pause = 0; if (pk.ext) s.decided = false; render(); }   // 記録の終わりで決めたルートを取り消す
 });
 
 // 自動の終了（長押し。一時停止中も可）
@@ -1242,6 +1354,7 @@ makeHold($('btnEnd'), {
   done: () => {
     cnt.end = (cnt.end + 1) & 0xFF;
     s.pause = 0; s.autoPhase = 'idle'; pending.auto = nextSeq();
+    if (pk.ext) s.decided = false;   // 自動の終わりで決めたルートを取り消す
     render();
   }
 });
